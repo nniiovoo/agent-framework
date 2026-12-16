@@ -125,13 +125,25 @@ def _part_from_text(
     )
 
 
-def _modes_for_schema(schema: Mapping[str, Any]) -> list[str]:
+def _modes_for_schema(
+    schema: Mapping[str, Any],
+    defs: Mapping[str, Any] | None = None,
+    seen_refs: frozenset[str] = frozenset(),
+) -> list[str]:
+    if defs is None:
+        root_defs = schema.get("$defs")
+        defs = cast("Mapping[str, Any]", root_defs) if isinstance(root_defs, Mapping) else {}
     modes: set[str] = set()
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/") and ref not in seen_refs:
+        target = defs.get(ref.removeprefix("#/$defs/"))
+        if isinstance(target, Mapping):
+            modes.update(_modes_for_schema(cast("Mapping[str, Any]", target), defs, seen_refs | {ref}))
     variants = schema.get("anyOf") or schema.get("oneOf")
     if isinstance(variants, list):
         for variant in cast("list[object]", variants):
             if isinstance(variant, dict):
-                modes.update(_modes_for_schema(cast("dict[str, Any]", variant)))
+                modes.update(_modes_for_schema(cast("dict[str, Any]", variant), defs, seen_refs))
 
     schema_types = schema.get("type")
     if isinstance(schema_types, str):

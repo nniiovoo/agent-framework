@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import cast
 
@@ -30,6 +30,17 @@ from agent_framework_hosting_a2a import AgentA2AAdapter, WorkflowA2AAdapter
 @dataclass
 class StructuredInput:
     value: str
+
+
+@dataclass
+class OtherStructuredInput:
+    other: str
+
+
+@dataclass
+class TreeOutput:
+    value: str
+    children: list[TreeOutput] = field(default_factory=list["TreeOutput"])
 
 
 async def test_agent_card_infers_metadata_and_keeps_a2a_policy_explicit() -> None:
@@ -183,6 +194,31 @@ async def test_workflow_card_infers_json_input_and_text_output_modes() -> None:
     assert card.default_output_modes == ["text"]
     assert workflow_input == StructuredInput(value="hello")
     assert output_parts[0].text == "hello"
+
+
+async def test_workflow_card_infers_modes_for_referenced_schemas() -> None:
+    @executor(id="union")
+    async def union(
+        value: StructuredInput | OtherStructuredInput,
+        ctx: WorkflowContext[object, TreeOutput],
+    ) -> None:
+        await ctx.yield_output(TreeOutput(value="root"))
+
+    workflow = WorkflowBuilder(
+        start_executor=union,
+        name="Union Workflow",
+        description="Processes either input.",
+        output_from=[union],
+    ).build()
+
+    card = await WorkflowA2AAdapter(
+        WorkflowState(lambda: workflow),
+        version="1.0.0",
+        supported_interfaces=[AgentInterface(url="https://example.com/a2a", protocol_binding="JSONRPC")],
+    ).get_card()
+
+    assert card.default_input_modes == ["application/json"]
+    assert card.default_output_modes == ["application/json"]
 
 
 async def test_workflow_card_allows_explicit_modes_for_unsupported_types() -> None:

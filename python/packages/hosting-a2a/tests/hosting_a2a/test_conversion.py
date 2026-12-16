@@ -1,6 +1,6 @@
 # Copyright (c) Microsoft. All rights reserved.
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from a2a.types import Message as A2AMessage
 from a2a.types import Part, Role
@@ -17,6 +17,7 @@ from agent_framework import (
 )
 from agent_framework.security import ContentLabel, IntegrityLabel, LabelTrackingFunctionMiddleware
 from google.protobuf.json_format import MessageToDict, ParseDict
+from pydantic import RootModel
 from pytest import raises
 
 from agent_framework_hosting_a2a import (
@@ -341,6 +342,60 @@ def test_a2a_to_workflow_run_supports_text_and_binary_inputs() -> None:
         )
         == b"data"
     )
+
+
+@dataclass
+class CreateOrder:
+    name: str
+
+
+@dataclass
+class CancelOrder:
+    order_id: str
+
+
+@dataclass
+class TreeNode:
+    value: int
+    children: list["TreeNode"] = field(default_factory=list["TreeNode"])
+
+
+class Chain(RootModel["int | Chain"]):
+    pass
+
+
+def test_a2a_to_workflow_run_resolves_referenced_input_schemas() -> None:
+    @executor(id="orders")
+    async def orders(value: CreateOrder | CancelOrder, ctx: WorkflowContext[object, str]) -> None:
+        await ctx.yield_output(repr(value))
+
+    @executor(id="tree")
+    async def tree(value: TreeNode, ctx: WorkflowContext[object, str]) -> None:
+        await ctx.yield_output(str(value.value))
+
+    @executor(id="chain")
+    async def chain(value: Chain, ctx: WorkflowContext[object, str]) -> None:
+        await ctx.yield_output(str(value.root))
+
+    union_part = Part()
+    ParseDict({"order_id": "42"}, union_part.data)
+    tree_part = Part()
+    ParseDict({"value": 1, "children": [{"value": 2}]}, tree_part.data)
+    chain_part = Part()
+    ParseDict(7, chain_part.data)
+
+    assert a2a_to_workflow_run(
+        A2AMessage(message_id="union", role=Role.ROLE_USER, parts=[union_part]),
+        WorkflowBuilder(start_executor=orders, output_from=[orders]).build(),
+    ) == CancelOrder(order_id="42")
+    assert a2a_to_workflow_run(
+        A2AMessage(message_id="tree", role=Role.ROLE_USER, parts=[tree_part]),
+        WorkflowBuilder(start_executor=tree, output_from=[tree]).build(),
+    ) == TreeNode(value=1, children=[TreeNode(value=2)])
+    assert a2a_to_workflow_run(
+        A2AMessage(message_id="chain", role=Role.ROLE_USER, parts=[chain_part]),
+        WorkflowBuilder(start_executor=chain, output_from=[chain]).build(),
+    ) == Chain(7)
 
 
 def test_a2a_to_workflow_run_requires_one_compatible_part() -> None:
